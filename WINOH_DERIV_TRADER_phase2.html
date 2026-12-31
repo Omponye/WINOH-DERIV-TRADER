@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WINOH DERIV TRADER — Demo Engine</title>
+<style>
+:root{color-scheme:dark;--bg:#090f1d;--panel:#141e31;--line:#293a58;--txt:#eef4ff;--muted:#9fb0ca;--green:#55d6a4;--red:#ff7886;--amber:#f1c36d}
+*{box-sizing:border-box}body{margin:0;padding:16px;background:var(--bg);color:var(--txt);font:15px system-ui,Arial}
+header{display:flex;justify-content:space-between;align-items:center;gap:10px}h1{font-size:21px;letter-spacing:1px;margin:0}h2{font-size:16px;margin:0 0 12px}
+small,.muted{color:var(--muted)}.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:15px;margin:13px 0}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.metric{background:#0d1729;padding:11px;border-radius:10px}.metric strong{display:block;font-size:19px;margin-top:5px;overflow-wrap:anywhere}
+select,button{width:100%;padding:12px;border-radius:10px;border:1px solid var(--line);background:#20304c;color:var(--txt);font-size:15px}
+button.primary{background:#12664e;border-color:#238b69;font-weight:700}button.danger{background:#662b38;border-color:#9b4052}
+.status{font-size:12px;border-radius:20px;padding:6px 10px;background:#273651;color:#d8e4f7}
+.signal{font-size:24px;font-weight:800;margin:8px 0}.buy{color:var(--green)}.sell{color:var(--red)}.wait{color:var(--amber)}
+.note{font-size:13px;line-height:1.5;color:#f2dba9;border-left:3px solid var(--amber);padding-left:10px}
+#log{height:150px;overflow:auto;white-space:pre-wrap;font:12px ui-monospace,monospace;background:#0a1323;padding:10px;border-radius:9px}
+.actions{display:grid;grid-template-columns:1fr 1fr;gap:9px}
+</style></head>
+<body>
+<header><div><h1>WINOH DERIV TRADER</h1><small>VOLATILITY • EMA 5/13 • RSI 14</small></div><span id="status" class="status">OFFLINE</span></header>
+<section class="panel">
+ <div class="grid">
+  <div class="metric"><small>Selected market</small><strong id="marketName">Loading markets…</strong></div>
+  <div class="metric"><small>Latest quote</small><strong id="quote">—</strong></div>
+  <div class="metric"><small>EMA 5</small><strong id="ema5">—</strong></div>
+  <div class="metric"><small>EMA 13</small><strong id="ema13">—</strong></div>
+  <div class="metric"><small>RSI 14</small><strong id="rsi">—</strong></div>
+  <div class="metric"><small>Engine</small><strong id="engine">STOPPED</strong></div>
+ </div>
+</section>
+<section class="panel">
+ <h2>Market scanner</h2><label for="market">Choose a currently available Volatility index</label>
+ <select id="market"><option>Loading…</option></select>
+ <div class="actions" style="margin-top:11px"><button class="primary" id="connect">Connect / refresh</button><button id="disconnect">Disconnect</button></div>
+ <p class="muted" id="feed">The scanner discovers active symbols from Deriv. It subscribes to one selected market at a time.</p>
+</section>
+<section class="panel">
+ <h2>Strategy signal</h2><div id="signal" class="signal wait">WAIT</div>
+ <div id="reason" class="muted">Waiting for enough live ticks to calculate EMA and RSI.</div>
+ <p class="muted">BUY condition: EMA 5 above EMA 13 and RSI 50–70. SELL condition: EMA 5 below EMA 13 and RSI 30–50. Otherwise WAIT.</p>
+</section>
+<section class="panel">
+ <h2>Automatic engine controls</h2>
+ <p class="note">This build is a live market scanner and signal engine only. The execution switch is intentionally locked: authenticated demo order placement must be connected and tested separately. No real or demo orders are sent by this file.</p>
+ <div class="actions"><button id="start" class="primary">Start signal monitoring</button><button id="stop" class="danger">Stop engine</button></div>
+ <p class="muted">Proposed demo risk settings for the next phase: stake $0.35, one open contract maximum, daily loss cap $1, no martingale. Confirm contract minimums and affordability in your Deriv demo account first.</p>
+</section>
+<section class="panel"><h2>Activity log</h2><div id="log">WINOH initialized. Trading execution is disabled.</div></section>
+<script>
+(()=>{
+ const $=id=>document.getElementById(id);
+ const WS_URL='wss://api.derivws.com/trading/v1/options/ws/public';
+ let ws=null, symbols=[], prices=[], emaFast=null, emaSlow=null, gains=[], losses=[], previous=null, running=false, subId=null, lastSignal='WAIT';
+ const log=m=>{$('log').textContent=new Date().toLocaleTimeString()+'  '+m+'\\n'+$('log').textContent;};
+ const status=s=>$('status').textContent=s;
+ const fmt=n=>Number.isFinite(n)?n.toFixed(5):'—';
+ function resetIndicators(){prices=[];emaFast=null;emaSlow=null;gains=[];losses=[];previous=null;$('quote').textContent='—';$('ema5').textContent='—';$('ema13').textContent='—';$('rsi').textContent='—';$('signal').textContent='WAIT';$('signal').className='signal wait';$('reason').textContent='Collecting fresh ticks…';lastSignal='WAIT';}
+ function send(o){if(ws&&ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify(o));}
+ function disconnect(){if(ws){try{if(subId)send({forget:subId});ws.close();}catch(e){}ws=null;}subId=null;status('OFFLINE');$('feed').textContent='Disconnected from Deriv public feed.';}
+ function getRSI(){
+   if(gains.length<14)return null;
+   const ag=gains.slice(-14).reduce((a,b)=>a+b,0)/14, al=losses.slice(-14).reduce((a,b)=>a+b,0)/14;
+   if(al===0)return 100;
+   return 100-(100/(1+ag/al));
+ }
+ function onTick(q){
+   const p=Number(q);if(!Number.isFinite(p))return;
+   $('quote').textContent=fmt(p);
+   if(previous!==null){const d=p-previous;gains.push(Math.max(d,0));losses.push(Math.max(-d,0));if(gains.length>14){gains.shift();losses.shift();}}
+   previous=p;prices.push(p);if(prices.length>300)prices.shift();
+   const a5=2/6,a13=2/14;emaFast=emaFast===null?p:(p*a5+emaFast*(1-a5));emaSlow=emaSlow===null?p:(p*a13+emaSlow*(1-a13));
+   const r=getRSI();$('ema5').textContent=fmt(emaFast);$('ema13').textContent=fmt(emaSlow);$('rsi').textContent=r===null?'Warming up':r.toFixed(1);
+   if(r===null||prices.length<20){setSignal('WAIT','Need at least 20 ticks and 14 price changes.');return;}
+   if(emaFast>emaSlow&&r>=50&&r<=70)setSignal('BUY','Upward EMA alignment with RSI confirmation.');
+   else if(emaFast<emaSlow&&r>=30&&r<50)setSignal('SELL','Downward EMA alignment with RSI confirmation.');
+   else setSignal('WAIT','EMA and RSI do not both confirm an entry.');
+ }
+ function setSignal(s,why){$('signal').textContent=s;$('signal').className='signal '+s.toLowerCase();$('reason').textContent=why;if(running&&s!=='WAIT'&&s!==lastSignal)log('Signal: '+s+' — '+why);lastSignal=s;}
+ function subscribeSelected(){const sym=$('market').value;if(!sym||sym==='Loading…')return;resetIndicators();$('marketName').textContent=$('market').selectedOptions[0]?.textContent||sym;$('feed').textContent='Subscribing to '+sym+'…';send({ticks:sym,subscribe:1,req_id:22});}
+ function connect(){
+   disconnect();status('CONNECTING');$('feed').textContent='Connecting to Deriv public market data…';
+   ws=new WebSocket(WS_URL);
+   ws.onopen=()=>{status('CONNECTED');log('Connected to Deriv public market feed.');send({active_symbols:'brief',req_id:1});};
+   ws.onmessage=ev=>{let d;try{d=JSON.parse(ev.data)}catch(e){return;}
+     if(d.error){log('API error: '+d.error.message);return;}
+     if(d.msg_type==='active_symbols'){
+       symbols=(d.active_symbols||[]).filter(x=>/volatility/i.test(x.display_name||''));
+       const sel=$('market');sel.innerHTML='';
+       symbols.forEach(x=>{const o=document.createElement('option');o.value=x.symbol;o.textContent=x.display_name+' ('+x.symbol+')';sel.appendChild(o);});
+       if(!symbols.length){sel.innerHTML='<option>No active volatility symbols returned</option>';log('No matching active symbols found.');return;}
+       log('Discovered '+symbols.length+' candidate volatility symbols.');subscribeSelected();
+     }
+     if(d.msg_type==='tick'){if(d.subscription?.id)subId=d.subscription.id;onTick(d.tick.quote);}
+   };
+   ws.onerror=()=>{status('CONNECTION ERROR');log('WebSocket connection error.');};
+   ws.onclose=()=>{status('DISCONNECTED');};
+ }
+ $('connect').onclick=connect;
+ $('disconnect').onclick=disconnect;
+ $('market').onchange=()=>{if(ws&&ws.readyState===WebSocket.OPEN)subscribeSelected();};
+ $('start').onclick=()=>{running=true;$('engine').textContent='MONITORING';log('Signal monitoring started. No orders can be placed in this build.');};
+ $('stop').onclick=()=>{running=false;$('engine').textContent='STOPPED';log('Signal monitoring stopped.');};
+ connect();
+})();
+</script>
+</body></html>
